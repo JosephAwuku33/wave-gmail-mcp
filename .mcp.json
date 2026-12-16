@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gmail-mcp": {
+      "command": "node",
+      "args": ["D:/wave-gmail-mcp/wave-gmail-mcp/build/index.js"]
+    }
+  }
+}

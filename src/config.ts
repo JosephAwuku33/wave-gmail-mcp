@@ -12,7 +12,8 @@ const __dirname = path.dirname(__filename);
 export const ROOT_DIR = path.resolve(__dirname, "..");
 
 // 3. Load .env from the calculated absolute path
-const result = dotenv.config({ path: path.join(ROOT_DIR, ".env") });
+// quiet: dotenv's banner goes to stdout, which is reserved for MCP messages
+const result = dotenv.config({ path: path.join(ROOT_DIR, ".env"), quiet: true });
 
 if (result.error) {
   // Log to stderr so it shows up in Claude Desktop logs
@@ -28,7 +29,7 @@ export const CONFIG = {
 
 // Debugging: Print to stderr to verify credentials are loaded
 if (!CONFIG.GOOGLE_CLIENT_ID) {
-  console.log("❌ CRITICAL: GOOGLE_CLIENT_ID is missing. Auth will fail.");
+  console.error("❌ CRITICAL: GOOGLE_CLIENT_ID is missing. Auth will fail.");
 } else {
   console.error("✅ Configuration loaded successfully.");
 }

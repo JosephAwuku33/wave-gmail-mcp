@@ -64,11 +64,17 @@ class GmailMCPServer {
 
       // Auth Tools
       if (name === "authenticate_gmail") {
-        const url = await this.auth.startAuthFlow(
-          args?.useManualFlow as boolean
-        );
+        const useManual = args?.useManualFlow as boolean;
+        const result = await this.auth.startAuthFlow(useManual);
+        if (useManual) {
+          return {
+            content: [{ type: "text", text: `Please authorize here: ${result}` }],
+          };
+        }
+        // Automatic flow already exchanged the code and saved tokens
+        this.gmail = new GmailService(this.auth.getClient());
         return {
-          content: [{ type: "text", text: `Please authorize here: ${url}` }],
+          content: [{ type: "text", text: "Authentication successful!" }],
         };
       }
 
@@ -127,9 +133,11 @@ class GmailMCPServer {
 
       if (name === "search_emails") {
         const res = await this.gmail.searchEmails(args?.query as string);
-        console.log(`The result of searching a mail:${JSON.stringify(res)}`);
+        const text = res.length
+          ? JSON.stringify(res, null, 2)
+          : `No emails found for query: ${args?.query}`;
         return {
-          content: [{ type: "text", text: `Search completed.` }],
+          content: [{ type: "text", text }],
         };
       }
 
