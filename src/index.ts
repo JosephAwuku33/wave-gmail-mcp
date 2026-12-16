@@ -64,11 +64,17 @@ class GmailMCPServer {
 
       // Auth Tools
       if (name === "authenticate_gmail") {
-        const url = await this.auth.startAuthFlow(
-          args?.useManualFlow as boolean
-        );
+        const useManual = args?.useManualFlow as boolean;
+        const result = await this.auth.startAuthFlow(useManual);
+        if (useManual) {
+          return {
+            content: [{ type: "text", text: `Please authorize here: ${result}` }],
+          };
+        }
+        // Automatic flow already exchanged the code and saved tokens
+        this.gmail = new GmailService(this.auth.getClient());
         return {
-          content: [{ type: "text", text: `Please authorize here: ${url}` }],
+          content: [{ type: "text", text: "Authentication successful!" }],
         };
       }
 
