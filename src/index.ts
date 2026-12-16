@@ -127,9 +127,11 @@ class GmailMCPServer {
 
       if (name === "search_emails") {
         const res = await this.gmail.searchEmails(args?.query as string);
-        console.log(`The result of searching a mail:${JSON.stringify(res)}`);
+        const text = res.length
+          ? JSON.stringify(res, null, 2)
+          : `No emails found for query: ${args?.query}`;
         return {
-          content: [{ type: "text", text: `Search completed.` }],
+          content: [{ type: "text", text }],
         };
       }
 
