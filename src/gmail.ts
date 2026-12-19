@@ -68,38 +68,43 @@ export class GmailService {
     });
   }
 
-  async searchEmails(query: string): Promise<EmailMessage[]> {
+  async searchEmails(query: string, maxResults = 10): Promise<EmailMessage[]> {
     const res = await this.gmail.users.messages.list({
       userId: "me",
       q: query,
+      maxResults,
     });
 
-    const messages: EmailMessage[] = [];
-    const messageList = res.data.messages;
-    if (!messageList) return [];
+    const ids = (res.data.messages || [])
+      .map((m) => m.id)
+      .filter((id): id is string => !!id);
 
-    for (const message of messageList) {
-      if (!message.id) continue;
+    // Fetch only the headers we need, all at once rather than one by one
+    const details = await Promise.all(
+      ids.map((id) =>
+        this.gmail.users.messages.get({
+          userId: "me",
+          id,
+          format: "metadata",
+          metadataHeaders: ["Subject", "From", "To", "Date"],
+        })
+      )
+    );
 
-      const detail = await this.gmail.users.messages.get({
-        userId: "me",
-        id: message.id,
-        format: "full",
-      });
-
+    return details.map((detail) => {
       const headers = detail.data.payload?.headers || [];
-      messages.push({
+      const header = (name: string) =>
+        headers.find((h) => h.name === name)?.value || "";
+      return {
         id: detail.data.id!,
         threadId: detail.data.threadId!,
-        subject: headers.find((h: any) => h.name === "Subject")?.value || "",
-        from: headers.find((h: any) => h.name === "From")?.value || "",
-        to: headers.find((h: any) => h.name === "To")?.value || "",
-        date: headers.find((h: any) => h.name === "Date")?.value || "",
+        subject: header("Subject"),
+        from: header("From"),
+        to: header("To"),
+        date: header("Date"),
         snippet: detail.data.snippet || "",
-      });
-    }
-
-    return messages;
+      };
+    });
   }
 
   async getLabels(): Promise<string[]> {

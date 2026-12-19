@@ -1,57 +1,89 @@
 import * as http from "http";
 import * as XLSX from "xlsx";
 import { CustomerStore } from "./store.js";
+import { CustomerData } from "./types.js";
+
+// Largest upload accepted, measured as the base64 JSON request body
+const MAX_BODY_BYTES = 10 * 1024 * 1024;
+
+/** Parse a CSV/XLSX file into customer rows (first sheet only). */
+export function parseCustomerFile(
+  buffer: Buffer,
+  emailColumn = "email"
+): CustomerData[] {
+  const workbook = XLSX.read(buffer, { type: "buffer" });
+  const sheetName = workbook.SheetNames[0];
+  if (!sheetName) throw new Error("The file has no sheets");
+  const rows: any[] = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName]);
+  if (rows.length && !(emailColumn in rows[0])) {
+    throw new Error(
+      `Column "${emailColumn}" not found. Columns in the file: ${Object.keys(rows[0]).join(", ")}`
+    );
+  }
+  return rows.map((row) => ({ ...row, email: row[emailColumn] }));
+}
 
 export class UploadServer {
   private server: http.Server | null = null;
+  private url = "";
 
   constructor(private store: CustomerStore) {}
 
   start(port: number): Promise<string> {
-    return new Promise((resolve) => {
-      this.server = http.createServer(async (req, res) => {
-        // CORS
-        res.setHeader("Access-Control-Allow-Origin", "*");
+    // Already running: reuse it instead of failing on a busy port
+    if (this.server?.listening) return Promise.resolve(this.url);
 
-        if (req.method === "GET") {
+    return new Promise((resolve, reject) => {
+      const server = http.createServer(async (req, res) => {
+        if (req.method === "GET" && (req.url === "/" || req.url === "")) {
           res.writeHead(200, { "Content-Type": "text/html" });
-          res.end(this.getHtml()); // Moved HTML string to helper method
+          res.end(this.getHtml());
         } else if (req.method === "POST" && req.url === "/upload") {
           let body = "";
-          req.on("data", (chunk) => (body += chunk));
+          let tooLarge = false;
+          req.on("data", (chunk) => {
+            if (tooLarge) return;
+            body += chunk;
+            if (body.length > MAX_BODY_BYTES) {
+              tooLarge = true;
+              res.writeHead(413, { "Content-Type": "application/json" });
+              res.end(JSON.stringify({ error: "File is too large (limit about 7 MB)" }));
+              req.destroy();
+            }
+          });
           req.on("end", async () => {
+            if (tooLarge) return;
             try {
               const { fileContent, emailColumn } = JSON.parse(body);
-              const buffer = Buffer.from(fileContent, "base64");
-              const workbook = XLSX.read(buffer, { type: "buffer" });
-              const sheetName = workbook.SheetNames[0];
-              const data: any[] = XLSX.utils.sheet_to_json(
-                workbook.Sheets[sheetName]
+              const customers = parseCustomerFile(
+                Buffer.from(fileContent, "base64"),
+                emailColumn || "email"
               );
-
-              // Normalize data
-              const cleanedData = data.map((row) => ({
-                email: row[emailColumn || "email"],
-                ...row,
-              }));
-
-              await this.store.save(cleanedData);
+              await this.store.save(customers);
 
               res.writeHead(200, { "Content-Type": "application/json" });
-              res.end(
-                JSON.stringify({ success: true, count: cleanedData.length })
-              );
+              res.end(JSON.stringify({ success: true, count: customers.length }));
             } catch (e: any) {
-              res.writeHead(400);
+              res.writeHead(400, { "Content-Type": "application/json" });
               res.end(JSON.stringify({ error: e.message }));
             }
           });
+        } else {
+          res.writeHead(404);
+          res.end();
         }
       });
 
-      this.server.listen(port, () => {
-        resolve(`http://localhost:${port}`);
+      server.once("error", (e) => {
+        this.server = null;
+        reject(new Error(`Could not start upload server on port ${port}: ${e.message}`));
       });
+      // Only this computer can reach the page, not others on the network
+      server.listen(port, "127.0.0.1", () => {
+        this.url = `http://localhost:${port}`;
+        resolve(this.url);
+      });
+      this.server = server;
     });
   }
 
@@ -391,7 +423,7 @@ export class UploadServer {
                 const data = await response.json();
                 
                 if (response.ok) {
-                    showResult('success', 'Upload Successful!', data.message);
+                    showResult('success', 'Upload Successful!', 'Loaded ' + data.count + ' customers.');
                 } else {
                     showResult('error', 'Upload Failed', data.error || 'Unknown error occurred');
                 }

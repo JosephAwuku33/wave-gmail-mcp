@@ -4,6 +4,7 @@ import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
   ListPromptsRequestSchema,
+  GetPromptRequestSchema,
   ListResourcesRequestSchema,
   ReadResourceRequestSchema,
   McpError,
@@ -12,7 +13,8 @@ import {
 import { AuthService } from "./auth.js";
 import { GmailService } from "./gmail.js";
 import { CustomerStore } from "./store.js";
-import { UploadServer } from "./upload.js";
+import { UploadServer, parseCustomerFile } from "./upload.js";
+import * as fs from "fs/promises";
 import { TOOLS_DEFINITIONS, PROMPTS_DEFINITIONS } from "./tools.js"; // Define your tool schemas in a separate file
 
 class GmailMCPServer {
@@ -59,6 +61,50 @@ class GmailMCPServer {
       prompts: PROMPTS_DEFINITIONS,
     }));
 
+    this.server.setRequestHandler(GetPromptRequestSchema, async (request) => {
+      const { name, arguments: args } = request.params;
+
+      if (name === "compose_bulk_email") {
+        const purpose = args?.purpose;
+        if (!purpose)
+          throw new McpError(ErrorCode.InvalidParams, "purpose is required");
+        const tone = args?.tone || "professional";
+        const columns = Object.keys(this.store.getAll()[0] || {});
+        const placeholders = columns.length
+          ? `The uploaded customer data has these columns, usable as placeholders: ${columns
+              .map((c) => `{${c}}`)
+              .join(", ")}.`
+          : "No customer data is uploaded yet; use {name} and {email} as placeholders.";
+        return {
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: `Write a personalized bulk email template. Purpose: ${purpose}. Tone: ${tone}. ${placeholders} Give a subject line and a plain-text body, written so it reads naturally once the placeholders are filled in. Do not send it; show it to me first.`,
+              },
+            },
+          ],
+        };
+      }
+
+      if (name === "analyze_email_engagement") {
+        return {
+          messages: [
+            {
+              role: "user",
+              content: {
+                type: "text",
+                text: "Analyze my email engagement. Use the gmail://sent and gmail://inbox resources (or search_emails) to look at recent activity: who I email most, who replies to me, which senders I receive the most from, and any messages that seem to be waiting on a reply from me. Summarize the patterns and suggest follow-ups.",
+              },
+            },
+          ],
+        };
+      }
+
+      throw new McpError(ErrorCode.InvalidParams, `Unknown prompt: ${name}`);
+    });
+
     this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const { name, arguments: args } = request.params;
 
@@ -93,6 +139,27 @@ class GmailMCPServer {
         );
         return {
           content: [{ type: "text", text: `Upload server running at ${url}` }],
+        };
+      }
+
+      if (name === "upload_customer_data") {
+        const filePath = args?.filePath as string;
+        if (!filePath)
+          throw new McpError(ErrorCode.InvalidParams, "filePath is required");
+        const buffer = await fs.readFile(filePath);
+        const customers = parseCustomerFile(
+          buffer,
+          (args?.emailColumn as string) || "email"
+        );
+        await this.store.save(customers);
+        const columns = Object.keys(customers[0] || {}).join(", ");
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Loaded ${customers.length} customers from ${filePath}. Columns: ${columns || "(none)"}`,
+            },
+          ],
         };
       }
 
@@ -132,7 +199,10 @@ class GmailMCPServer {
       }
 
       if (name === "search_emails") {
-        const res = await this.gmail.searchEmails(args?.query as string);
+        const res = await this.gmail.searchEmails(
+          args?.query as string,
+          (args?.maxResults as number) || 10
+        );
         const text = res.length
           ? JSON.stringify(res, null, 2)
           : `No emails found for query: ${args?.query}`;

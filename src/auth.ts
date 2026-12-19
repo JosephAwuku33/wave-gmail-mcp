@@ -12,6 +12,7 @@ const TOKEN_PATH = path.join(ROOT_DIR, ".gmail-tokens.json");
 
 export class AuthService {
   private oauth2Client: OAuth2Client;
+  private callbackServer: http.Server | null = null;
 
   constructor() {
     this.oauth2Client = new google.auth.OAuth2(
@@ -25,20 +26,27 @@ export class AuthService {
     return this.oauth2Client;
   }
 
-  async loadTokens(): Promise<boolean> {
+  private async readSavedTokens(): Promise<Record<string, any> | null> {
     try {
-      const tokenData = await fs.readFile(TOKEN_PATH, "utf-8");
-      const tokens = JSON.parse(tokenData);
-      this.oauth2Client.setCredentials(tokens);
-      return true;
+      return JSON.parse(await fs.readFile(TOKEN_PATH, "utf-8"));
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  async loadTokens(): Promise<boolean> {
+    const tokens = await this.readSavedTokens();
+    if (!tokens) return false;
+    this.oauth2Client.setCredentials(tokens);
+    return true;
   }
 
   async startAuthFlow(useManual: boolean): Promise<string> {
     const authUrl = this.oauth2Client.generateAuthUrl({
       access_type: "offline",
+      // Always show the consent screen so Google returns a refresh token,
+      // even when the user has signed in before
+      prompt: "consent",
       scope: [
         "https://www.googleapis.com/auth/gmail.readonly",
         "https://www.googleapis.com/auth/gmail.send",
@@ -53,26 +61,84 @@ export class AuthService {
     return await this.waitForCallback();
   }
 
-  private async waitForCallback(): Promise<string> {
+  private waitForCallback(): Promise<string> {
+    // A previous attempt may still be waiting; free its port first
+    this.callbackServer?.close();
+
+    // Listen on the port Google redirects to (from GOOGLE_REDIRECT_URI)
+    const port =
+      Number(new URL(CONFIG.REDIRECT_URI).port) || CONFIG.OAUTH_PORT;
+
     return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (err?: Error) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        server.close();
+        if (this.callbackServer === server) this.callbackServer = null;
+        if (err) reject(err);
+        else resolve("Authentication complete.");
+      };
+
       const server = http.createServer(async (req, res) => {
         const parsedUrl = parse(req.url || "", true);
-        if (parsedUrl.pathname === "/oauth2callback") {
-          const code = parsedUrl.query.code as string;
-          if (code) {
-            res.end("Authentication successful! You can close this tab.");
-            await this.exchangeCode(code);
-            resolve("Authentication complete.");
-            server.close();
-          }
+        if (parsedUrl.pathname !== "/oauth2callback") {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+
+        const { code, error } = parsedUrl.query;
+        if (error) {
+          res.end(`Authentication failed: ${error}. You can close this tab.`);
+          finish(new Error(`Google sign-in failed: ${error}`));
+          return;
+        }
+        if (!code) {
+          res.writeHead(400);
+          res.end("Missing authorization code.");
+          return;
+        }
+
+        try {
+          await this.exchangeCode(code as string);
+          res.end("Authentication successful! You can close this tab.");
+          finish();
+        } catch (e: any) {
+          res.end("Authentication failed. You can close this tab.");
+          finish(new Error(`Could not complete sign-in: ${e.message}`));
         }
       });
-      server.listen(3000);
+
+      const timer = setTimeout(
+        () =>
+          finish(
+            new Error(
+              "Timed out after 5 minutes waiting for Google sign-in. Run authenticate_gmail again."
+            )
+          ),
+        5 * 60 * 1000
+      );
+
+      server.on("error", (e) =>
+        finish(
+          new Error(`Could not start sign-in server on port ${port}: ${e.message}`)
+        )
+      );
+      server.listen(port, "127.0.0.1");
+      this.callbackServer = server;
     });
   }
 
   async exchangeCode(code: string): Promise<void> {
     const { tokens } = await this.oauth2Client.getToken(code);
+    // Google only sends a refresh token on first consent; keep the old one
+    // rather than overwriting it with nothing
+    if (!tokens.refresh_token) {
+      const saved = await this.readSavedTokens();
+      if (saved?.refresh_token) tokens.refresh_token = saved.refresh_token;
+    }
     this.oauth2Client.setCredentials(tokens);
     await fs.writeFile(TOKEN_PATH, JSON.stringify(tokens, null, 2));
   }
